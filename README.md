@@ -16,4 +16,22 @@ Build (Linux cross build, Open Watcom 2.0 on PATH, `WATCOM` set): `make -C drive
 Switches on the `DEVICE=` line: `/L` log only, `/Q` quiet, `/C:xxxx` `/A:xx` `/R:xxxx` restrict the scan, `/P2` alternate
 absolute-packet layout. The log is readable with `TYPE \DEV\I2CTP$` (also on COM1).
 
+## Other hardware
+
+Much of the code is hardware-independent (I2C-HID protocol, HID parsing, mouse and touch decoding, the `MOUSE$` injection,
+the log). What differs per machine:
+
+1. **The I2C controller.** Only Intel Sunrise Point-LP (8086:9D60..9D65) is handled so far. Newer Intel generations, AMD and
+   other designs need small adapters (PCI IDs, power/reset handling).
+2. **Where the device lives.** Controller and address can vary, even with a BIOS setting. The driver scans for I2C-HID
+   devices, and the log shows what it found.
+3. **Device quirks.** Some pads need extra initialisation or only give proper reports in precision-touchpad mode.
+4. **Interrupts.** The driver currently polls (about every 32 ms); using the real interrupt needs the GPIO pin from the ACPI tables.
+
+### Help wanted: logs from other machines
+
+If you have an ArcaOS/OS/2 machine with an I2C touchpad or touch screen, please try the driver with `/L` (log only) first,
+then send the log (`TYPE \DEV\I2CTP$ > I2CTP.LOG`) in an issue, together with the machine model and, if you can, its ACPI
+DSDT. Even a failing log tells us what the controller and device do. A new machine is usually one test build and one log.
+
 Licence: GPL-2.0-only (parts of the OS/2 plumbing derive from the iwlwifi OS/2 driver).
