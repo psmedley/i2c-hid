@@ -144,6 +144,33 @@ int pci_find(USHORT ven, USHORT dev, PCIDEV *out)
    return scan(v_find, &a) ? 0 : -1;
 }
 
+/* ---- one pass: every Intel device whose ID is in a table ----------------------------- */
+struct many_arg { const USHORT *ids; USHORT n, max, found; PCIDEV *out; };
+
+static int v_many(USHORT bdf, ULONG id, void *p)
+{
+   struct many_arg *a = (struct many_arg *)p;
+   USHORT i, dev = (USHORT)(id >> 16);
+
+   if ((USHORT)(id & 0xFFFF) != 0x8086)
+      return 0;
+   for (i = 0; i < a->n; i++)
+      if (a->ids[i] == dev) {
+         fill(bdf, id, &a->out[a->found]);
+         return ++a->found >= a->max;
+      }
+   return 0;
+}
+
+int pci_find_many(const USHORT *ids, USHORT n, PCIDEV *out, USHORT max)
+{
+   struct many_arg a;
+
+   a.ids = ids; a.n = n; a.max = max; a.found = 0; a.out = out;
+   scan(v_many, &a);
+   return a.found;
+}
+
 /* Enable memory decoding and put the function in D0 (PCI power management capability). */
 int pci_enable(const PCIDEV *d)
 {

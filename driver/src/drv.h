@@ -8,7 +8,7 @@
 #include "os2dd.h"
 
 #define DRV_NAME     "I2CTP"
-#define DRV_VERSION  "0.0.7"
+#define DRV_VERSION  "0.0.8"
 
 typedef union { ULONG l; USHORT w[2]; UCHAR b[4]; } U32;
 
@@ -42,6 +42,7 @@ typedef struct {
 
 int    pci_list_serialio(void);                 /* logs every Intel LPSS controller found       */
 int    pci_find(USHORT ven, USHORT dev, PCIDEV *out);
+int    pci_find_many(const USHORT *ids, USHORT n, PCIDEV *out, USHORT max);   /* Intel (8086) IDs from a table, one bus pass */
 int    pci_enable(const PCIDEV *d);             /* memory space + bus master, D0                */
 int    bar_map(ULONG bar0, ULONG len);
 void   bar_unmap(void);

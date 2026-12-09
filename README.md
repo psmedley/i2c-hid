@@ -1,7 +1,7 @@
 # i2c-hid - I2C-HID touchpad and touch screen driver for OS/2 / ArcaOS
 
-`I2CTP.SYS` is a physical device driver (mixed 16/32-bit LX, built with Open Watcom 2.0) for Intel Sunrise Point-LP
-LPSS I2C controllers (8086:9D60..9D65, DesignWare). It finds I2C-HID devices, polls them, and feeds pointer movement to
+`I2CTP.SYS` is a physical device driver (mixed 16/32-bit LX, built with Open Watcom 2.0) for Intel LPSS I2C
+controllers (DesignWare; verified on Sunrise Point-LP 8086:9D60..9D65). It finds I2C-HID devices, polls them, and feeds pointer movement to
 `MOUSE.SYS` through its IDC entry (the interface USBMOUSE.SYS uses).
 
 Tested so far only on a Dell Latitude 7390 booted UEFI/non-CSM (Alps touchpad 044E:120A on I2C1 0x2C, Wacom touch screen
@@ -21,7 +21,7 @@ absolute-packet layout. The log is readable with `TYPE \DEV\I2CTP$` (also on COM
 Much of the code is hardware-independent (I2C-HID protocol, HID parsing, mouse and touch decoding, the `MOUSE$` injection,
 the log). What differs per machine:
 
-1. **The I2C controller.** Only Intel Sunrise Point-LP (8086:9D60..9D65) is handled so far. Newer Intel generations, AMD and
+1. **The I2C controller.** Intel LPSS I2C controllers from Sunrise Point to Arrow Lake are in the table (from the Linux `intel-lpss-pci` list), but only Sunrise Point-LP (8086:9D60..9D65) has been verified on hardware. Atom-class Intel parts (Apollo/Gemini Lake, Jasper/Elkhart Lake), the newest generations, AMD and other designs are not handled yet. Newer Intel generations, AMD and
    other designs need small adapters (PCI IDs, power/reset handling).
 2. **Where the device lives.** Controller and address can vary, even with a BIOS setting. The driver scans for I2C-HID
    devices, and the log shows what it found.

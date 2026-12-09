@@ -21,7 +21,6 @@
 
 #define LPSS_BAR_LEN   0x1000UL
 #define MAX_REPORTS    40
-#define NCTL           6                        /* 8086:9D60 .. 9D65 */
 
 static USHORT g_ctl;                            /* 0 = try all */
 static UCHAR  g_addr;
@@ -256,21 +255,42 @@ out:
    return found;
 }
 
+/* Intel LPSS I2C controllers (DesignWare), vendor 8086.  Taken from the Linux intel-lpss-pci table (I2C entries only).  Only
+ * 9D60..9D65 (Sunrise Point-LP) has been verified on hardware; the rest are expected to work.  Atom-class parts (Apollo/Gemini
+ * Lake, Broxton, Jasper Lake, Elkhart Lake) and the newest Intel generations are deliberately not listed. */
+static const USHORT k_ctl[] = {
+   0x9D60, 0x9D61, 0x9D62, 0x9D63, 0x9D64, 0x9D65,                                  /* SPT-LP (verified)  */
+   0xA160, 0xA161, 0xA162,                                                          /* SPT-H              */
+   0xA2E0, 0xA2E1, 0xA2E2, 0xA2E3,                                                  /* KBL-H              */
+   0xA3E0, 0xA3E1, 0xA3E2, 0xA3E3,                                                  /* CML-V              */
+   0xA0C5, 0xA0C6, 0xA0D8, 0xA0D9, 0xA0E8, 0xA0E9, 0xA0EA, 0xA0EB,                 /* TGL-LP             */
+   0x9DC5, 0x9DC6, 0x9DE8, 0x9DE9, 0x9DEA, 0x9DEB,                                  /* CNL-LP             */
+   0xA368, 0xA369, 0xA36A, 0xA36B,                                                  /* CNL-H              */
+   0x02C5, 0x02C6, 0x02E8, 0x02E9, 0x02EA, 0x02EB,                                  /* CML-LP             */
+   0x06E8, 0x06E9, 0x06EA, 0x06EB,                                                  /* CML-H              */
+   0x34C5, 0x34C6, 0x34E8, 0x34E9, 0x34EA, 0x34EB,                                  /* ICL-LP             */
+   0x98C5, 0x98C6, 0x98E8, 0x98E9, 0x98EA, 0x98EB,                                  /* LKF                */
+   0x43AD, 0x43AE, 0x43D8, 0x43E8, 0x43E9, 0x43EA, 0x43EB,                         /* TGL-H              */
+   0x51C5, 0x51C6, 0x51D8, 0x51D9, 0x51E8, 0x51E9, 0x51EA, 0x51EB,                 /* ADL-P              */
+   0x54C5, 0x54C6, 0x54E8, 0x54E9, 0x54EA, 0x54EB,                                  /* ADL-M              */
+   0x7ACC, 0x7ACD, 0x7ACE, 0x7ACF, 0x7AFC, 0x7AFD,                                  /* ADL-S              */
+   0x7A4C, 0x7A4D, 0x7A4E, 0x7A4F, 0x7A7C, 0x7A7D,                                  /* RPL-S              */
+   0x7E50, 0x7E51, 0x7E78, 0x7E79, 0x7E7A, 0x7E7B,                                  /* MTL-P              */
+   0x7750, 0x7751, 0x7778, 0x7779, 0x777A, 0x777B                                   /* ARL-H              */
+};
+
 static void scan_all(int sweep)
 {
-   static const USHORT ids[NCTL] = { 0x9D60, 0x9D61, 0x9D62, 0x9D63, 0x9D64, 0x9D65 };
-   PCIDEV d;
-   USHORT i;
+   static PCIDEV found[12];
+   USHORT i, n;
 
-   for (i = 0; i < NCTL; i++) {
-      if (g_ctl && g_ctl != ids[i])
+   n = (USHORT)pci_find_many(k_ctl, (USHORT)(sizeof k_ctl / sizeof k_ctl[0]), found, 12);
+   for (i = 0; i < n; i++) {
+      if (g_ctl && g_ctl != found[i].dev)
          continue;
-      if (pci_find(0x8086, ids[i], &d))
-         continue;
-      try_ctl(&d, sweep);
+      try_ctl(&found[i], sweep);
    }
 }
-
 
 /* ---- active devices: the touchpad and the touch screen, each with its own controller mapping ---------------------- */
 struct act {

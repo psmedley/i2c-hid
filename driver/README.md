@@ -81,3 +81,10 @@ Touch screen injection: one finger = pointer + button 1 (touch = press, drag, li
 (absolute position). `/L` still disables all injection. The MouseDataAbsolute packet is built byte-packed (11 bytes) as
 MOUSE.SYS is compiled with `-zp`; if the touch point lands in the wrong place add `/P2` (12-byte layout).
 Untested on hardware.
+
+## 0.0.8
+
+The controller list now covers the Intel LPSS I2C controllers from the Linux `intel-lpss-pci` table: Sunrise Point (SPT-LP,
+SPT-H), Kaby Lake-H, Comet Lake, Cannon Lake, Ice Lake, Lakefield, Tiger Lake, Alder Lake, Raptor Lake-S, Meteor Lake and
+Arrow Lake-H. Only 8086:9D60..9D65 has been verified on hardware; the others are expected to work. The Atom-class parts
+(Apollo/Gemini/Broxton, Jasper Lake, Elkhart Lake) and the newest generations are not included yet. The PCI bus is walked once.
