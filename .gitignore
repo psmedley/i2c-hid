@@ -1,0 +1,8 @@
+obj/
+*.obj
+*.map
+*.SYS
+test/mock
+test/touchtest
+test/tstest
+test/mousetest

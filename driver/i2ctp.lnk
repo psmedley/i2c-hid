@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# wlink directives for I2CTP.SYS (mixed 16/32-bit OS/2 LX Physical Device Driver), modeled on the iwlwifi layout:
+#   Object 1: DATA16 (device headers I2CHLP$ -> I2CTP$ at offset 0, INIT block)
+#   Object 2: CODE16 (16-bit stubs, Ring-3 INIT helper, DevHlp trampoline)
+#   Object 3: CGROUP (32-bit flat code, KernVMLock'd)
+#   Object 4: DGROUP (32-bit flat data/BSS, KernVMLock'd)
+# startup16.obj MUST be first, end16.obj MUST be last.
+system os2v2 physdevice
+name I2CTP.SYS
+option quiet,map=I2CTP.map,verbose,caseexact,int,tog,dosseg,eliminate,nodefaultlibs,alignment=16
+option modname='I2CTP'
+option description '@#I2CTP-OS2:0.0.1#@##1## 09 Dec 2026 12:00:00     ARCAOS-DEV::en:US:1:::@@I2C-HID touchpad driver for OS/2 and ArcaOS (diagnostic build)'
+segment class 'DATA16' shared
+segment class 'DATA'   shared
+segment class 'CONST'  shared
+segment class 'BSS'    shared
+
+import DOS32FLATDS             DOSCALLS.370
+import DOSOPEN                 DOSCALLS.70
+import DOSCLOSE                DOSCALLS.59
+import DOSWRITE                DOSCALLS.138
+
+import KernBlock               KEE.30
+import KernThunkStackTo16      KEE.40
+import KernThunkStackTo32      KEE.41
+import KernSerialize16BitDD    KEE.42
+import KernUnserialize16BitDD  KEE.43
+import KernVMAlloc             KEE.60
+import KernVMFree              KEE.61
+import KernVMLock              KEE.62
+import KernSelToFlat           KEE.66
+import _KernSISData            KEE.90
+
+file obj/startup16.obj
+file obj/rt32.obj
+file obj/strat.obj
+file obj/pci.obj
+file obj/mem.obj
+file obj/dbg.obj
+file obj/tp.obj
+file obj/mouinj.obj
+file obj/i2c_dw.obj
+file obj/i2c_hid.obj
+file obj/hidparse.obj
+file obj/touch.obj
+file obj/tsmouse.obj
+file obj/mouse.obj
+file obj/end16.obj
