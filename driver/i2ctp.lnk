@@ -19,6 +19,8 @@ import DOS32FLATDS             DOSCALLS.370
 import DOSOPEN                 DOSCALLS.70
 import DOSCLOSE                DOSCALLS.59
 import DOSWRITE                DOSCALLS.138
+import DOSREAD                 DOSCALLS.137
+import DOSBEEP                 DOSCALLS.50
 
 import KernBlock               KEE.30
 import KernThunkStackTo16      KEE.40
@@ -45,4 +47,5 @@ file obj/hidparse.obj
 file obj/touch.obj
 file obj/tsmouse.obj
 file obj/mouse.obj
+file obj/pen.obj
 file obj/end16.obj

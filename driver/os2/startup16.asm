@@ -66,6 +66,8 @@ CODE16 segment
         extrn DOSOPEN             : far
         extrn DOSCLOSE            : far
         extrn DOSWRITE            : far
+        extrn DOSREAD             : far
+        extrn DOSBEEP             : far
 CODE16 ends
 
 ; ===========================================================================================
@@ -111,6 +113,7 @@ init16_base:
 init16_rc           dw 0                ; out from INIT32_: 0 = ok, else status word
 init16_stop         dw 0                ; out from INIT32_: non-zero if stopped early
 init16_mlen         dw 0                ; bytes accumulated in init16_mbuf for DosWrite
+init16_flags        dw 0                ; bit 0: wait for a key after the messages (/W), bit 1: beep when loaded (/AA)
         public init16_gdt_sels
 init16_gdt_sels     dw 16 dup (0)       ; 16:16 scratch array for AllocGDTSelector
 init16_mbuf         db 1024 dup (0)     ; boot banner output buffer
@@ -266,7 +269,7 @@ main_stub_strategy endp
 ;   [bp-8]  cbWritten
         align 2
 device_init proc near
-        enter   8, 0
+        enter   12, 0
         push    es
         push    bx
         push    si
@@ -297,7 +300,7 @@ device_init proc near
         ; 3. Print any boot messages accumulated in init16_mbuf to stdout (handle 1)
         mov     ax, word ptr init16_mlen
         or      ax, ax
-        jz      @@ret_status
+        jz      @@after_write
         push    word ptr 0001h
         push    seg DATA16
         push    offset DATA16:init16_mbuf
@@ -306,6 +309,29 @@ device_init proc near
         lea     ax, [bp - 8]
         push    ax
         call    DOSWRITE
+
+@@after_write:
+        ; /W: wait for a key (one byte from stdin), /AA: beep when the driver loaded
+        test    word ptr init16_flags, 1
+        jz      short @@no_wait
+        push    word ptr 0000h
+        push    ss
+        lea     ax, [bp - 12]
+        push    ax
+        push    word ptr 1
+        push    ss
+        lea     ax, [bp - 10]
+        push    ax
+        call    DOSREAD
+@@no_wait:
+        test    word ptr init16_flags, 2
+        jz      short @@no_beep
+        cmp     word ptr init16_rc, 0
+        jne     short @@no_beep
+        push    word ptr 1000
+        push    word ptr 120
+        call    DOSBEEP
+@@no_beep:
 
 @@ret_status:
         mov     ax, word ptr init16_rc
