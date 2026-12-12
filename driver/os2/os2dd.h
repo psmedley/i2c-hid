@@ -100,6 +100,7 @@ typedef struct {
    USHORT init_rc;
    USHORT init_stop;
    USHORT msg_len;
+   USHORT init_flags;                 /* bit 0: wait for a key after the messages (/W), bit 1: beep (/AA, driver loaded) */
    USHORT gdt_sels[INIT16_GDT_MAX];
    char   msg_buf[INIT16_MBUF_SZ];
 } INIT16_SHARED;

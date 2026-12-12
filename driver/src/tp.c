@@ -18,6 +18,7 @@
 #include "touch.h"
 #include "mouse.h"
 #include "tsmouse.h"
+#include "pen.h"
 
 #define LPSS_BAR_LEN   0x1000UL
 #define MAX_REPORTS    40
@@ -30,6 +31,10 @@ static UCHAR  g_addr_set, g_reg_set;
 static struct hal     g_hal;                    /* used while scanning */
 static struct hid_dev g_hid;
 static USHORT         g_ready, g_polls;
+static UCHAR          g_penlog, g_penflags = 0xFF;   /* pen reports logged so far, last flags byte logged */
+static USHORT         g_pn;                  /* reports drained in the current poll (statistics) */
+static UCHAR           g_rx0, g_is0;          /* GPP_E7 level (1 = idle high) and GPI_IS bit, sampled before each poll */
+static USHORT          g_lowpolls, g_ispolls;  /* polls (since the last stat line) that saw the line low / the status bit set */
 static UCHAR          g_want_inject = 1;      /* default on; /L = log only */
 
 /* every I2C-HID device found while scanning */
@@ -76,6 +81,36 @@ static ULONG hexval(const char *p)
    return v;
 }
 
+/* ---- touch panel interrupt ----------------------------------------------------------------------------------------------
+ * ACPI (e.g. Lenovo Miix 510: IRQ 0x1F, pad GPP_E7 = /G:040007): the panel's _CRS has Interrupt(Consumer, Level, ActiveLow, Exclusive)
+ * and its pad has GPIROUTIOXAPIC=1, INTSEL=the IRQ.  The panel holds its line low until its report is read.  /I:1F makes the driver SetIRQ that IRQ.
+ * Masking the pad does not stop the interrupt (tested: the route bit has no effect), so the handler quiets the source itself: at
+ * interrupt time it reads the waiting reports from the panel (about 1 ms each) into a ring, sends EOI and arms the context hook,
+ * which decodes the ring and injects the pointer events.  While the interrupt is in use (state 1) the hook does not read the
+ * panel.  The 32 ms timer poll is the fallback.  Guards: more than 64 interrupts in one timer tick (state 2), interrupts that
+ * find the line high (state 3), or a line that stays low for 4 polls without an interrupt (state 4) switch it off and the
+ * hook UnSetIRQs. */
+static UCHAR           g_irq_req;                 /* /I:xx, 0 = polling only                                         */
+static ULONG           g_gpio_pad;                /* /G:xxxxxx GPIO pad of the interrupt: (group << 16) | pad = the low 24 bits of the ACPI value  */
+static UCHAR           g_gpio_set;                /* GPLI of the touch device (Sunrise Point-LP: groups 0 A, 1 B, 2 C, 3 D, 4 E, 5 F, 6 G, 7 GPD)  */
+static ULONG           g_pad_bit;                 /* 1 << pad: the pad's bit in GPI_IS                                */
+static volatile UCHAR  g_irq_state;               /* 0 off, 1 on, 2 stopped: storm, 3 stopped: line was high, 4 stopped: no interrupts */
+static volatile USHORT g_irq_tick;                /* interrupts since the last timer tick                            */
+static volatile ULONG  g_irq_total, g_irq_lo, g_irq_hi, g_irq_reps;
+static volatile ULONG *g_pad;                     /* the interrupt pad's DW0                                         */
+static UCHAR           g_irq_laststate, g_irq_unhooked;
+static volatile ULONG *g_pad_is;                  /* GPI_IS of the pad's group (write 1 to clear the pad's bit)       */
+static volatile UCHAR  g_irq_hist[16];            /* first 16 interrupts: bit0 line level, bit1 GPI_IS bit 7 on entry */
+static UCHAR           g_irq_histn, g_irq_histlog;
+static UCHAR           g_irq_deaf;
+static ULONG           g_irq_seen;
+#define RING_N    32
+#define RING_LEN  64
+static UCHAR           g_ring[RING_N][RING_LEN];
+static volatile UCHAR  g_ring_n[RING_N];          /* length of each queued report */
+static volatile UCHAR  g_ring_h, g_ring_t;        /* head (interrupt writes), tail (hook reads) */
+static UCHAR           g_isr_buf[RING_LEN];
+
 void tp_parse_args(const char *p)
 {
    if (!p)
@@ -91,6 +126,8 @@ void tp_parse_args(const char *p)
          if (c == 'C')      g_ctl = (USHORT)hexval(p + 3);
          else if (c == 'A') { g_addr = (UCHAR)hexval(p + 3); g_addr_set = 1; }
          else if (c == 'R') { g_reg = (USHORT)hexval(p + 3); g_reg_set = 1; }
+         else if (c == 'I') g_irq_req = (UCHAR)hexval(p + 3);
+         else if (c == 'G') { g_gpio_pad = (ULONG)hexval(p + 3) & 0x00FFFFFFUL; g_gpio_set = 1; }
       }
    }
 }
@@ -279,6 +316,17 @@ static const USHORT k_ctl[] = {
    0x7750, 0x7751, 0x7778, 0x7779, 0x777A, 0x777B                                   /* ARL-H              */
 };
 
+/* INIT time (ring 0, port-based PCI access): the Intel Serial IO I2C controllers present, for the boot messages. */
+int tp_controllers(USHORT *devs, USHORT max)
+{
+   static PCIDEV d[8];
+   USHORT i, n = pci_find_many(k_ctl, (USHORT)(sizeof k_ctl / sizeof k_ctl[0]), d, (USHORT)(max > 8 ? 8 : max));
+
+   for (i = 0; i < n; i++)
+      devs[i] = d[i].dev;
+   return (int)n;
+}
+
 static void scan_all(int sweep)
 {
    static PCIDEV found[12];
@@ -301,6 +349,9 @@ struct act {
    struct hp_layout layout;
    struct touch_dev touch;
    struct ts_state  ts;
+   struct pen_dev    pen;
+   struct pen_state  ps;
+   UCHAR            have_pen;
    struct mouse_dev mouse;
    USHORT           nrep;
    UCHAR            prev_btn;
@@ -344,6 +395,12 @@ static void setup_decoders(struct act *a, int screen)
       a->have_mouse = 1;
       lstr("decoder: relative mouse report id "); lh8(a->mouse.rid); lnl();
    }
+   if (screen && pen_bind(&a->pen, &a->layout, 0) == 0) {
+      a->have_pen = 1;
+      pen_state_init(&a->ps);
+      lstr("decoder: pen report id "); lh8(a->pen.rid); lstr(", extents "); lh16((USHORT)a->pen.xmax); lputc('x');
+      lh16((USHORT)a->pen.ymax); lstr(", pressure "); lh16((USHORT)a->pen.pmax); lnl();
+   }
    if (touch_bind(&a->touch, &a->layout, screen ? 4 : 5) == 0) {
       a->have_touch = 1;
       ts_init(&a->ts);
@@ -353,6 +410,39 @@ static void setup_decoders(struct act *a, int screen)
    } else {
       lstr("decoder: no finger layout"); lnl();
    }
+}
+
+/* Read-only look at the touch panel's GPIO pad (diagnostic), and the pointers the interrupt code uses.  Sunrise Point-LP GPIO
+   communities sit behind the P2SB at 0xFD000000 + (community << 16): A, B in 0xAF; C, D, E in 0xAE; GPD in 0xAD; F, G in 0xAC.
+   Pad config (DW0, DW1) at PCFG + 8 * pad, GPI_IS at 0x100 + 4 * (group index in its community).  Nothing is written here. */
+static const struct { UCHAR comm; USHORT pcfg; UCHAR isidx; } k_grp[8] = {
+   { 0xAF, 0x400, 0 }, { 0xAF, 0x4C0, 1 },                    /* A, B   */
+   { 0xAE, 0x400, 0 }, { 0xAE, 0x4C0, 1 }, { 0xAE, 0x580, 2 }, /* C, D, E */
+   { 0xAC, 0x400, 0 }, { 0xAC, 0x4C0, 1 },                    /* F, G   */
+   { 0xAD, 0x400, 0 }                                         /* GPD    */
+};
+
+static void gpio_log(void)
+{
+   USHORT grp = (USHORT)(g_gpio_pad >> 16), pad = (USHORT)(g_gpio_pad & 0xFFFF);
+   volatile UCHAR *g;
+
+   if (!g_gpio_set)
+      return;
+   if (grp > 7 || pad > 31) {
+      lstr("gpio: pad group "); lh8((UCHAR)grp); lstr(" pad "); lh16(pad); lstr(" is out of range"); lnl();
+      return;
+   }
+   g = bar_map2(0xFD000000UL + ((ULONG)k_grp[grp].comm << 16), 0x1000UL);
+   if (!g) {
+      lstr("gpio: community 0x"); lh8(k_grp[grp].comm); lstr(" not mapped"); lnl();
+      return;
+   }
+   g_pad = (volatile ULONG *)(g + k_grp[grp].pcfg + 8 * pad);
+   g_pad_is = (volatile ULONG *)(g + 0x100 + 4 * k_grp[grp].isidx);
+   g_pad_bit = 1UL << pad;
+   lstr("gpio pad group "); lh8((UCHAR)grp); lstr(" pad "); lh8((UCHAR)pad); lstr(": DW0="); lh32(g_pad[0]); lstr(" DW1="); lh32(g_pad[1]);
+   lstr(" GPI_IS="); lh32(*g_pad_is); lstr(" GPI_IE="); lh32(*(volatile ULONG *)(g + 0x120 + 4 * k_grp[grp].isidx)); lnl();
 }
 
 void tp_start(void)
@@ -411,7 +501,18 @@ void tp_start(void)
    }
    g_ready = 1;
    rc = timer_start();
+   gpio_log();
    lstr("polling started rc="); lh8((UCHAR)(rc & 0xFF)); lstr(" - touch the pad and the screen, then TYPE \\DEV\\I2CTP$"); lnl();
+   if (g_irq_req && !g_pad) {
+      lstr("interrupt IRQ "); lh8(g_irq_req); lstr(" ignored: /G:xxxxxx (the interrupt pad) is missing or not usable"); lnl();
+   }
+   if (g_irq_req && g_pad) {
+      g_irq_state = 1;
+      rc = irq_start(g_irq_req);
+      if (rc)
+         g_irq_state = 0;
+      lstr("interrupt IRQ "); lh8(g_irq_req); lstr(" SetIRQ rc="); lh8((UCHAR)(rc & 0xFF)); lnl();
+   }
 }
 
 /* Logs one raw report (the first MAX_REPORTS per device only) and the decoded contacts. */
@@ -420,7 +521,7 @@ static void log_report(struct act *a, const UCHAR *rep, int n)
    USHORT i, k = (USHORT)(n > 32 ? 32 : n);
 
    a->nrep++;
-   lstr(a->is_screen ? "scr " : "pad "); lh8((UCHAR)a->nrep); lstr(" @poll "); lh16(g_polls); lstr(":");
+   lstr(a->is_screen ? "scr " : "pad "); lh8((UCHAR)a->nrep); lstr(" @poll "); lh16(g_polls); lstr(" rx="); lh8(g_rx0); lstr(" is="); lh8(g_is0); lstr(":");
    for (i = 0; i < k; i++) {
       lputc(' ');
       lh8(rep[i]);
@@ -445,6 +546,97 @@ static void log_report(struct act *a, const UCHAR *rep, int n)
    }
 }
 
+int tp_irq(void)                                  /* interrupt time */
+{
+   ULONG v;
+   UCHAR h, k, nx;
+   int   n;
+
+   if (g_irq_state != 1 || !g_pad || !g_pad_is || !g_act[1].used)
+      return 0;
+   v = *g_pad;
+   h = (UCHAR)(((v >> 1) & 1) | ((*g_pad_is & g_pad_bit) ? 2 : 0));
+   *g_pad_is = g_pad_bit;                         /* clear the pad's status bit (write 1) */
+   if (g_irq_histn < 16)
+      g_irq_hist[g_irq_histn++] = h;
+   g_irq_total++;
+   g_irq_tick++;
+   if (v & 2UL) {                                 /* line high: not a panel interrupt */
+      g_irq_hi++;
+      if (g_irq_hi > 8UL && g_irq_lo == 0UL)
+         g_irq_state = 3;
+   } else {
+      g_irq_lo++;
+   }
+   if (g_irq_tick > 64)
+      g_irq_state = 2;
+   /* quiet the source: read everything the panel has (it lets go of the line when its report is read) */
+   for (k = 0; k < 8; k++) {
+      n = hid_poll(&g_act[1].hid, g_isr_buf, RING_LEN);
+      if (n <= 0)
+         break;
+      if (n > RING_LEN)
+         n = RING_LEN;
+      nx = (UCHAR)((g_ring_h + 1) & (RING_N - 1));
+      if (nx != g_ring_t) {                       /* ring not full */
+         USHORT q;
+
+         for (q = 0; q < (USHORT)n; q++)
+            g_ring[g_ring_h][q] = g_isr_buf[q];
+         g_ring_n[g_ring_h] = (UCHAR)n;
+         g_ring_h = nx;
+         g_irq_reps++;
+      }
+   }
+   dd_dh_eoi(g_irq_req);
+   hook_arm();
+   return 1;
+}
+
+void tp_tick(void)                                /* timer tick time */
+{
+   g_irq_tick = 0;
+}
+
+/* The next report of a device: from the interrupt ring while the interrupt is in use, else straight from the panel. */
+static int next_report(struct act *a, UCHAR *rep, USHORT max)
+{
+   if (a->is_screen && g_irq_state == 1) {
+      USHORT q, n;
+
+      if (g_ring_t == g_ring_h)
+         return 0;
+      n = g_ring_n[g_ring_t];
+      if (n > max)
+         n = max;
+      for (q = 0; q < n; q++)
+         rep[q] = g_ring[g_ring_t][q];
+      g_ring_t = (UCHAR)((g_ring_t + 1) & (RING_N - 1));
+      return (int)n;
+   }
+   return hid_poll(&a->hid, rep, (u16)max);
+}
+
+/* Sends translated touch events to MOUSE.SYS.  OS/2 event mask: 1 motion, 2 motion with button 1, 4 button 1, 8 motion with button 2, 0x10 button 2. */
+static void inject_events(struct act *a, const struct ptr_event *ev, USHORT ne, USHORT xs, USHORT ys)
+{
+   USHORT j;
+
+   for (j = 0; j < ne; j++) {
+      UCHAR m;
+
+      if (ev[j].buttons & 2)      m = (UCHAR)(ev[j].moved ? 0x08 : 0x10);
+      else if (ev[j].buttons & 1) m = (UCHAR)(ev[j].moved ? 2 : 4);
+      else                        m = 1;
+      if (mou_abs(ev[j].x, ev[j].y, xs, ys, m))
+         a->nfail++;
+      a->nmoves++;
+      if (a->nrep <= MAX_REPORTS && a->nmoves < 60) {
+         lstr("  abs "); lh8(m); lputc(' '); lh16(ev[j].x); lputc(','); lh16(ev[j].y); lnl();
+      }
+   }
+}
+
 /* Drains one device. Touchpad movement is added up and handed to MOUSE.SYS in one call. */
 static void poll_one(struct act *a)
 {
@@ -454,10 +646,28 @@ static void poll_one(struct act *a)
    long   dx = 0, dy = 0, wh = 0;
    UCHAR  btn = a->prev_btn, any = 0;
 
+   if (a->is_screen && g_pad) {
+      g_rx0 = (UCHAR)((*g_pad >> 1) & 1);
+      g_is0 = (UCHAR)((*g_pad_is & g_pad_bit) ? 1 : 0);
+      if (!g_rx0) g_lowpolls++;
+      if (g_is0) g_ispolls++;
+   }
    for (drained = 0; drained < 16; drained++) {
-      n = hid_poll(&a->hid, rep, (u16)sizeof rep);
+      n = next_report(a, rep, (USHORT)sizeof rep);
       if (n <= 0)
          break;
+      g_pn++;
+      if (a->is_screen && n > 1 && (rep[0] == 0x06 || rep[0] == 0x0B) && g_penlog < 250 && (g_penlog < 30 || rep[1] != g_penflags)) {
+         USHORT q, m = (USHORT)(n > 28 ? 28 : n);        /* pen reports: raw, the first 30 and then every change of the flags byte */
+
+         g_penlog++;
+         g_penflags = rep[1];
+         lstr("pen "); lh8(g_penlog); lstr(" len "); lh8((UCHAR)n); lstr(":");
+         for (q = 0; q < m; q++) {
+            lputc(' '); lh8(rep[q]);
+         }
+         lnl();
+      }
       if (a->nrep < MAX_REPORTS)
          log_report(a, rep, n);
       if (a->inject && a->is_screen) {
@@ -465,18 +675,17 @@ static void poll_one(struct act *a)
          static struct ptr_event   ev[2];
 
          if (touch_decode(&a->touch, rep, (u16)n, &fr)) {
-            USHORT j, ne = (USHORT)ts_feed(&a->ts, &fr, a->touch.xmax, a->touch.ymax, ev);
+            USHORT ne;
 
-            for (j = 0; j < ne; j++) {
-               UCHAR m = ev[j].buttons ? (UCHAR)(ev[j].moved ? 2 : 4) : 1;
+            a->ts.tick = (USHORT)(dd_ms() >> 5);                /* real time in 32 ms units: polls now run at the report rate */
+            ne = (USHORT)ts_feed(&a->ts, &fr, a->touch.xmax, a->touch.ymax, ev);
+            inject_events(a, ev, ne, (USHORT)a->touch.xmax, (USHORT)a->touch.ymax);
+         } else if (a->have_pen) {
+            static struct pen_rep     pr;
+            static struct ptr_event   pe[2];
 
-               if (mou_abs(ev[j].x, ev[j].y, (USHORT)a->touch.xmax, (USHORT)a->touch.ymax, m))
-                  a->nfail++;
-               a->nmoves++;
-               if (a->nrep <= MAX_REPORTS && a->nmoves < 60) {
-                  lstr("  abs "); lh8(m); lputc(' '); lh16(ev[j].x); lputc(','); lh16(ev[j].y); lnl();
-               }
-            }
+            if (pen_decode(&a->pen, rep, (u16)n, &pr))
+               inject_events(a, pe, (USHORT)pen_feed(&a->ps, &pr, a->pen.xmax, a->pen.ymax, pe), (USHORT)a->pen.xmax, (USHORT)a->pen.ymax);
          }
       } else if (a->inject) {
          struct mouse_ev me;
@@ -487,6 +696,12 @@ static void poll_one(struct act *a)
             any = 1;
          }
       }
+   }
+   if (a->inject && a->is_screen && a->have_touch) {     /* a motionless finger may send no reports: still reach the hold time */
+      static struct ptr_event ev2[2];
+
+      a->ts.tick = (USHORT)(dd_ms() >> 5);
+      inject_events(a, ev2, (USHORT)ts_idle(&a->ts, a->touch.xmax, a->touch.ymax, ev2), (USHORT)a->touch.xmax, (USHORT)a->touch.ymax);
    }
    if (a->inject && !a->is_screen && any && (dx || dy || wh || btn != a->prev_btn)) {
       if (mou_move(dx, dy, wh, btn)) {
@@ -499,16 +714,76 @@ static void poll_one(struct act *a)
    }
 }
 
-/* Called from the context hook about every 32 ms. */
+/* Called from the context hook about every 32 ms.  Every 128 polls a line "stat ..." is logged if any report arrived:
+   real time span, reports, most reports in one poll, longest gap between two polls and the longest poll (milliseconds). */
 void tp_poll(void)
 {
+   static ULONG  t_prev, t_win;
+   static USHORT w_polls, w_reps, w_maxrep, w_maxgap, w_maxdur, w_lines;
+   ULONG  t0, t1;
+   USHORT d;
+
    if (!g_ready)
       return;
    g_polls++;
+   g_pn = 0;
+   t0 = dd_ms();
    if (g_act[0].used)
       poll_one(&g_act[0]);
    if (g_act[1].used)
       poll_one(&g_act[1]);
+   if (g_irq_state == 1) {                        /* interrupts expected: a line that stays low with none arriving means they do not work */
+      if (g_irq_total != g_irq_seen) {
+         g_irq_seen = g_irq_total;
+         g_irq_deaf = 0;
+      } else if (!g_rx0) {
+         if (++g_irq_deaf >= 4)
+            g_irq_state = 4;
+      } else {
+         g_irq_deaf = 0;
+      }
+   }
+   if (g_irq_state >= 2 && !g_irq_unhooked) {     /* the interrupt is off: give the IRQ back */
+      g_irq_unhooked = 1;
+      irq_stop(g_irq_req);
+   }
+   if (g_irq_state != g_irq_laststate) {
+      g_irq_laststate = g_irq_state;
+      lstr("interrupt state "); lh8(g_irq_state); lstr(" total "); lh32(g_irq_total); lstr(" low "); lh32(g_irq_lo);
+      lstr(" high "); lh32(g_irq_hi); lnl();
+      if (g_irq_histn && !g_irq_histlog) {
+         USHORT q;
+
+         g_irq_histlog = 1;
+         lstr("interrupt history (bit0 line level, bit1 IS on entry, bit2 IS after clear):");
+         for (q = 0; q < g_irq_histn; q++) {
+            lputc(' '); lh8(g_irq_hist[q]);
+         }
+         lnl();
+      }
+   }
+   t1 = dd_ms();
+   if (!w_polls)
+      t_win = t0;
+   if (t_prev) {
+      d = (USHORT)(t0 - t_prev);
+      if (d > w_maxgap) w_maxgap = d;
+   }
+   t_prev = t0;
+   d = (USHORT)(t1 - t0);
+   if (d > w_maxdur) w_maxdur = d;
+   w_reps = (USHORT)(w_reps + g_pn);
+   if (g_pn > w_maxrep) w_maxrep = g_pn;
+   if (++w_polls >= 128) {
+      if (w_reps && w_lines < 40) {
+         lstr("stat polls=0080 span="); lh16((USHORT)(t1 - t_win)); lstr("ms reps="); lh16(w_reps);
+         lstr(" maxrep="); lh16(w_maxrep); lstr(" maxgap="); lh16(w_maxgap); lstr("ms maxdur="); lh16(w_maxdur); lstr("ms low="); lh16(g_lowpolls); lstr(" irq="); lh32(g_irq_total); lstr("/"); lh32(g_irq_lo); lstr("/"); lh32(g_irq_hi); lstr(" st="); lh8(g_irq_state); lstr(" ireps="); lh32(g_irq_reps);
+         lstr("ms"); lnl();
+         w_lines++;
+      }
+      w_polls = w_reps = w_maxrep = w_maxgap = w_maxdur = 0;
+      g_lowpolls = g_ispolls = 0;
+   }
 }
 
 void tp_stop(void)

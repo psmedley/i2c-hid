@@ -283,14 +283,33 @@ void __cdecl dd_hook_c(void)
 void __cdecl dd_timer_c(void)
 {
    g_tmr_ticks++;
+   tp_tick();
    if (g_poll_on)
       hook_arm();
 }
 
-/* No real interrupt is used yet (the touchpad's line is a GPIO). Never claim an interrupt. */
+/* The touch panel interrupt (GPIO pad GPP_E7 routed to an IOAPIC IRQ, see tp.c); claimed only when /I:xx was given. */
 USHORT __cdecl dd_irq_c(void)
 {
-   return 0;
+   return (USHORT)tp_irq();
+}
+
+void irq_stop(UCHAR irq)
+{
+   KernSerialize16BitDD();
+   dd_dh_unsetirq(irq);
+   KernUnserialize16BitDD();
+}
+
+/* DevHlp_SetIRQ for the touch panel's interrupt: exclusive; whether it is level / active low is up to the system's IRQ setup. */
+int irq_start(UCHAR irq)
+{
+   USHORT rc;
+
+   KernSerialize16BitDD();
+   rc = dd_dh_setirq(dd_irq_offset(), irq, 0);
+   KernUnserialize16BitDD();
+   return rc ? -1 : 0;
 }
 
 int timer_start(void)

@@ -9,6 +9,8 @@
 
 #define DRV_NAME     "I2CTP"
 #define DRV_VERSION  "0.0.8"
+#define DRV_FILE     "I2CTP.SYS"
+#define DRV_DATE     __DATE__
 
 typedef union { ULONG l; USHORT w[2]; UCHAR b[4]; } U32;
 
@@ -70,8 +72,13 @@ void   mou_set_pack2(void);                     /* MouseDataAbsolute with 2-byte
 
 /* ---- tp.c: the trackpad bring-up ---------------------------------------------------------------- */
 void   tp_parse_args(const char *args);
+int    tp_controllers(USHORT *devs, USHORT max);   /* INIT time: device IDs of the Intel Serial IO I2C controllers found, count */
 void   tp_start(void);                          /* CMD_INITCOMPLETE time: probe the hardware    */
 void   tp_poll(void);                           /* called from the context hook                 */
 void   tp_stop(void);
+int    tp_irq(void);                            /* interrupt time: the touch panel's interrupt (1 = ours)  */
+void   tp_tick(void);                           /* timer tick time: storm guard                            */
+void   irq_stop(UCHAR irq);                    /* DevHlp_UnSetIRQ (task time)                             */
+int    irq_start(UCHAR irq);                    /* DevHlp_SetIRQ (exclusive) for the touch panel interrupt */
 
 #endif

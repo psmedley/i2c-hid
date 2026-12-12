@@ -6,8 +6,8 @@ AFLAGS = -5p -bt=os2 -zq -i=os2
 
 ASM    = startup16 rt32 end16
 SRC    = strat pci mem dbg tp mouinj
-CORE   = i2c_dw i2c_hid hidparse touch tsmouse mouse
-HDRS   = os2/kee.h os2/os2dd.h src/drv.h ../core/types.h ../core/i2c_dw.h ../core/i2c_hid.h ../core/hidparse.h ../core/touch.h ../core/tsmouse.h ../core/mouse.h
+CORE   = i2c_dw i2c_hid hidparse touch tsmouse mouse pen
+HDRS   = os2/kee.h os2/os2dd.h src/drv.h ../core/types.h ../core/i2c_dw.h ../core/i2c_hid.h ../core/hidparse.h ../core/touch.h ../core/tsmouse.h ../core/mouse.h ../core/pen.h
 
 OBJS   = $(addprefix obj/,$(addsuffix .obj,$(ASM) $(SRC) $(CORE)))
 

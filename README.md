@@ -13,8 +13,27 @@ Tested so far only on a Dell Latitude 7390 booted UEFI/non-CSM (Alps touchpad 04
 
 Build (Linux cross build, Open Watcom 2.0 on PATH, `WATCOM` set): `make -C driver`
 
-Switches on the `DEVICE=` line: `/L` log only, `/Q` quiet, `/C:xxxx` `/A:xx` `/R:xxxx` restrict the scan, `/P2` alternate
-absolute-packet layout. The log is readable with `TYPE \DEV\I2CTP$` (also on COM1).
+## Boot messages and parameters
+
+The boot messages follow the EDM2 "Suggestion for OS/2 and eComStation Drivers Arguments" (the same for all drivers):
+
+| Parameter | Meaning |
+|---|---|
+| (none) | quiet: only errors are printed |
+| `/V` | verbose: `I2CTP: I2CTP.SYS version <version>, built <date>.` and `I2CTP: Intel Serial IO I2C controllers found: <device IDs>.` |
+| `/Q` | no messages at all, not even errors |
+| `/W` | wait for a key press after the messages (`I2CTP: Press any key to continue.`) |
+| `/AA` | beep when the driver has loaded |
+
+Every message line starts with `I2CTP: `; long messages are word-wrapped at 79 columns and every line gets the prefix. An error reads
+`I2CTP: I2CTP.SYS could not be loaded. <reason>` (reasons: `Invalid parameter.`, `Locking the driver memory failed.`,
+`No Intel Serial IO I2C controller was found.`). An unknown or malformed parameter stops the driver from loading. No copyright or
+license text is printed at boot (see LICENSE and README.md).
+
+Driver parameters (hex values): `/L` log only (no pointer injection), `/C:xxxx` only this controller device ID, `/A:xx` only this I2C
+address, `/R:xxxx` only this HID descriptor register, `/I:xx` use IRQ xx for the touch panel interrupt instead of polling every 32 ms, `/G:xxxxxx` the
+interrupt's GPIO pad: group number and pad number as in the low 24 bits of the ACPI value `GPLI` of the touch device (Sunrise Point-LP; groups 0 A, 1 B,
+2 C, 3 D, 4 E, 5 F, 6 G, 7 GPD). Both are needed for interrupt mode (Lenovo Miix 510: `/I:1F /G:040007`, pad GPP_E7), `/P2` alternate absolute-packet layout. The log is readable with `TYPE \DEV\I2CTP$` (also on COM1).
 
 ## Other hardware
 
