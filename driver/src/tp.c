@@ -36,8 +36,8 @@ static USHORT         g_pn;                  /* reports drained in the current p
 static UCHAR           g_rx0, g_is0;          /* GPP_E7 level (1 = idle high) and GPI_IS bit, sampled before each poll */
 static USHORT          g_lowpolls, g_ispolls;  /* polls (since the last stat line) that saw the line low / the status bit set */
 static ULONG          g_bar_base;             /* /BAR:xxxxxxxx - address for controllers whose BAR0 is unassigned */
-static ULONG          g_gpio_base;            /* /GPIO:base:pad - GPIO community and pad of the touchpad interrupt line */
-static ULONG          g_gpio_pad;
+static ULONG          g_tpgpio_base;          /* /GPIO:base:pad - GPIO community and pad of the touchpad interrupt line */
+static ULONG          g_tpgpio_pad;
 static UCHAR          g_slow;                 /* /S - force standard-speed I2C timing */
 static UCHAR          g_want_inject = 1;      /* default on; /L = log only */
 
@@ -132,10 +132,10 @@ void tp_parse_args(const char *p)
       if (*p == '/' && (p[1] & 0xDF) == 'G' && (p[2] & 0xDF) == 'P' && (p[3] & 0xDF) == 'I' && (p[4] & 0xDF) == 'O' && p[5] == ':') {
          const char *q = p + 6;
 
-         g_gpio_base = hexval(q);
+         g_tpgpio_base = hexval(q);
          while (*q && *q != ':') q++;
          if (*q == ':')
-            g_gpio_pad = decval(q + 1);
+            g_tpgpio_pad = decval(q + 1);
       }
       if (*p == '/' && (p[1] | 0x20) == 's' && p[2] != ':')
          g_slow = 1;
@@ -530,17 +530,17 @@ void tp_start(void)
       }
    }
 
-   if (g_act[0].used && g_gpio_base) {
+   if (g_act[0].used && g_tpgpio_base) {
       /* PADCFG offset: PADBAR (community register 0Ch) + pad * 16.  Reports are read only while the pad's RX state is low, the
        * way the line behaves when the device has a report ready (active low); blind reads return stale duplicates on some pads. */
-      volatile UCHAR *g = bar_map2(g_gpio_base & 0xFFFFF000UL, 0x2000UL);
+      volatile UCHAR *g = bar_map2(g_tpgpio_base & 0xFFFFF000UL, 0x2000UL);
 
       if (g) {
          ULONG padbar = *(volatile ULONG *)(g + 0x0C) & 0xFFFFUL;
-         ULONG off = padbar + g_gpio_pad * 16UL;
+         ULONG off = padbar + g_tpgpio_pad * 16UL;
 
-         lstr("GPIO community "); lh32(g_gpio_base); lstr(" REVID "); lh32(*(volatile ULONG *)g); lstr(" PADBAR "); lh16((USHORT)padbar);
-         lstr(" pad "); lh16((USHORT)g_gpio_pad); lstr(" DW0 "); lh32(*(volatile ULONG *)(g + off)); lnl();
+         lstr("GPIO community "); lh32(g_tpgpio_base); lstr(" REVID "); lh32(*(volatile ULONG *)g); lstr(" PADBAR "); lh16((USHORT)padbar);
+         lstr(" pad "); lh16((USHORT)g_tpgpio_pad); lstr(" DW0 "); lh32(*(volatile ULONG *)(g + off)); lnl();
          if (off + 8 > 0x2000UL) {
             lstr("GPIO pad outside the mapped range; ignoring /GPIO"); lnl();
          } else {

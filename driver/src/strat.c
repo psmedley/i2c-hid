@@ -106,7 +106,7 @@ static int is_sep(char c) { return c == 0 || c == ' ' || c == '\t'; }
 static int is_hex(char c) { return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f'); }
 
 /* The CONFIG.SYS arguments: the line starts with the driver's file name.  Returns 0 if every parameter is valid:
- * /V /Q /W /AA /L /P2 and /C:hex /A:hex /R:hex /I:hex /G:hex.  The values themselves are read by tp_parse_args(). */
+ * /V /Q /W /AA /L /S /M /P2, /C:hex /A:hex /R:hex /I:hex /G:hex, /BAR:hex and /GPIO:hex:decimal.  The values themselves are read by tp_parse_args(). */
 static int parse_boot_args(const char *a)
 {
    const char *p = a;
@@ -132,6 +132,26 @@ static int parse_boot_args(const char *a)
       else if (c == 'L' && is_sep(*p)) ;
       else if (c == 'A' && (*p & 0xDF) == 'A' && is_sep(p[1])) { g_opt_aa = 1; p++; }
       else if (c == 'P' && *p == '2' && is_sep(p[1])) p++;
+      else if ((c == 'S' || c == 'M') && is_sep(*p)) ;               /* /S slow I2C timing; /M (old) accepted */
+      else if (c == 'B' && (*p & 0xDF) == 'A' && (p[1] & 0xDF) == 'R' && p[2] == ':' && is_hex(p[3])) {    /* /BAR:hex */
+         p += 3;
+         while (is_hex(*p))
+            p++;
+         if (!is_sep(*p))
+            return 1;
+      }
+      else if (c == 'G' && (*p & 0xDF) == 'P' && (p[1] & 0xDF) == 'I' && (p[2] & 0xDF) == 'O' && p[3] == ':' && is_hex(p[4])) {
+         p += 4;                                                      /* /GPIO:hex:decimal */
+         while (is_hex(*p))
+            p++;
+         if (*p != ':' || p[1] < '0' || p[1] > '9')
+            return 1;
+         p++;
+         while (*p >= '0' && *p <= '9')
+            p++;
+         if (!is_sep(*p))
+            return 1;
+      }
       else if ((c == 'A' || c == 'C' || c == 'R' || c == 'I' || c == 'G') && *p == ':' && is_hex(p[1])) {
          p++;
          while (is_hex(*p))

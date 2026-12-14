@@ -8,7 +8,7 @@
 #include "os2dd.h"
 
 #define DRV_NAME     "I2CTP"
-#define DRV_VERSION  "0.0.9"
+#define DRV_VERSION  "0.0.10"
 #define DRV_FILE     "I2CTP.SYS"
 #define DRV_DATE     __DATE__
 

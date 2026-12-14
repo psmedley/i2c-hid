@@ -111,3 +111,9 @@ logs and notes. Nothing was copied from his code; what his logs showed was added
 HP Victus 15 example: `DEVICE=C:\I2CTP.SYS /BAR:80800000 /GPIO:FD6A0000:71`. Do not load ELANTP/ELANMOU at the same time.
 Not tested here (no such machine): the Victus path is verified only through the host tests and his logs; the Latitude 7390
 path changed too (reset value, timing check) and needs a re-test.
+
+## 0.0.10
+
+Fix: the boot-time switch check in `strat.c` rejected the 0.0.9 switches ("Invalid parameter."). It now accepts `/S`, `/M` (old, ignored),
+`/BAR:hex` and `/GPIO:hex:decimal`. The touchpad GPIO pad of `/GPIO:` no longer shares a variable with the touch-panel `/G:` switch
+(they were the same variable by accident after the merge). Reported by Elbert Pol.
